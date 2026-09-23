@@ -71,6 +71,90 @@ flowchart TB
 Solid arrows are calls/data flow at runtime; dashed arrows are compile-time generation or
 optional extension.
 
+### Crate Dependency Graph
+
+The diagram above shows workflow; this one shows the actual Cargo build graph &mdash; every
+`tauri-*` entry read out of each crate's own `Cargo.toml`. An arrow means "depends on": solid
+for a normal `[dependencies]` entry, dashed for `[build-dependencies]` or an optional feature
+flag.
+
+```mermaid
+flowchart TD
+  subgraph FOUNDATION["Foundation"]
+    UTILS["tauri-utils"]
+  end
+
+  subgraph RUNTIMEGRP["Runtime abstraction"]
+    RUNTIME["tauri-runtime"]
+    WRY["tauri-runtime-wry"]
+  end
+
+  subgraph CODEGENGRP["Codegen chain"]
+    CODEGEN["tauri-codegen"]
+    MACROS["tauri-macros"]
+    BUILD["tauri-build"]
+  end
+
+  subgraph COREGRP["Core"]
+    TAURI["tauri"]
+  end
+
+  subgraph RELEASEGRP["Build & release tooling"]
+    MACOSSIGN["tauri-macos-sign"]
+    BUNDLER["tauri-bundler"]
+    CLI["tauri-cli"]
+  end
+
+  subgraph PLUGINGRP["Plugin SDK"]
+    PLUGIN["tauri-plugin"]
+  end
+
+  subgraph STANDALONE["No workspace dependencies"]
+    DRIVER["tauri-driver"]
+    SCHEMAGEN["tauri-schema-generator"]
+    SCHEMAWORKER["tauri-schema-worker"]
+  end
+
+  RUNTIME --> UTILS
+  WRY --> RUNTIME
+  WRY --> UTILS
+
+  CODEGEN --> UTILS
+  MACROS --> CODEGEN
+  MACROS --> UTILS
+  BUILD -.->|optional| CODEGEN
+  BUILD --> UTILS
+
+  PLUGIN --> UTILS
+
+  BUNDLER --> UTILS
+  BUNDLER --> MACOSSIGN
+  CLI --> BUNDLER
+  CLI --> UTILS
+  CLI --> MACOSSIGN
+
+  TAURI --> RUNTIME
+  TAURI --> MACROS
+  TAURI --> UTILS
+  TAURI -.->|"optional, default feature"| WRY
+  TAURI -.->|build-dependency| BUILD
+  TAURI -.->|build-dependency| UTILS
+
+  SCHEMAGEN -.->|build-dependency| UTILS
+
+  classDef foundation fill:#F6C89A,stroke:#B5651D,color:#3A1F00;
+  classDef core fill:#FFE49B,stroke:#B8860B,color:#3A2A00;
+  class UTILS foundation;
+  class TAURI core;
+```
+
+`tauri-driver` and `tauri-schema-worker` have no workspace dependencies at all &mdash; both talk
+to the rest of Tauri only over a wire protocol (WebDriver, HTTP) rather than at compile time.
+Two edges are left off on purpose: `tauri-utils` and `tauri` (core) each declare `tauri = {
+workspace = true }` under `[dev-dependencies]`, purely so their own doctests can compile against
+the real `tauri` crate; drawn as real edges they'd read as a dependency cycle, which the actual
+build graph doesn't have.
+
 ### Tauri Core [STABLE RUST]
 
 #### [tauri](https://github.com/tauri-apps/tauri/tree/dev/crates/tauri)
@@ -610,17 +694,81 @@ Tauri uses WRY as the abstract layer responsible to determine which webview is u
 
 This is a github workflow that builds tauri binaries for all platforms. It is not the fastest out there, but it gets the job done and is highly configurable. Even allowing you to create a (very basic) tauri app even if tauri is not setup.
 
+`tauri-action` lives in its own repository
+([tauri-apps/tauri-action](https://github.com/tauri-apps/tauri-action)), so there's no source
+path here to point at; the diagram below shows the boundary and where it hands off into this
+repository's own tooling:
+
+```mermaid
+flowchart TD
+  YML[".github/workflows/*.yml<br/>in a consumer's own repository"]
+  ACTION["tauri-apps/tauri-action<br/>(separate repository, not vendored here)"]
+  INSTALL["Installs Node + Rust toolchains,<br/>then runs npm/pnpm/yarn install"]
+  CLI["tauri build<br/>→ @tauri-apps/cli → tauri-cli<br/>(see the tauri-cli diagram above)"]
+  BUNDLE["tauri-bundler output:<br/>.app / .dmg / .msi / .deb / .AppImage<br/>(see the bundler diagram above)"]
+  RELEASE["Uploads the bundles to a GitHub Release"]
+
+  YML --> ACTION --> INSTALL --> CLI --> BUNDLE --> RELEASE
+```
+
 ## [create-pull-request](https://github.com/tauri-apps/create-pull-request)
 
 Because this is a very risky (potentially destructive) github action, we forked it in order to have strong guarantees that the code we think is running is actually the code that is running.
+
+This is a pinned, audited fork &mdash; it isn't part of Tauri's own build or runtime code path
+at all, it's CI infrastructure the `tauri-apps` org's own workflows depend on:
+
+```mermaid
+flowchart TD
+  UPSTREAM["peter-evans/create-pull-request<br/>original upstream Action"]
+  FORK["tauri-apps/create-pull-request<br/>pinned, audited fork — separate repository"]
+  WORKFLOW[".github/workflows/*.yml across tauri-apps repos<br/>e.g. automated dependency bumps"]
+  PR["Opens a pull request<br/>from a known, verified code path"]
+
+  UPSTREAM -.->|forked & pinned for<br/>supply-chain guarantees| FORK
+  WORKFLOW --> FORK --> PR
+```
 
 ## [vue-cli-plugin-tauri](https://github.com/tauri-apps/vue-cli-plugin-tauri)
 
 This plugin allows you to very quickly install tauri in a vue-cli project.
 
+Also its own repository, with no source here &mdash; shown the same way, as a boundary handing
+off into this repo's tooling once it's done scaffolding:
+
+```mermaid
+flowchart TD
+  VUECLI["vue add tauri<br/>inside an existing Vue CLI project"]
+  PLUGIN["vue-cli-plugin-tauri<br/>separate repository, not vendored here"]
+  INSTALLDEP["Adds @tauri-apps/cli and @tauri-apps/api<br/>to the project's package.json"]
+  SCAFFOLD["Generates src-tauri/<br/>Cargo.toml, tauri.conf.json, src/main.rs"]
+  VUECMD["Adds vue-cli-service tauri:build /<br/>tauri:serve commands"]
+  HANDOFF["Those commands shell out to tauri-cli<br/>(see the tauri-cli diagram above)"]
+
+  VUECLI --> PLUGIN --> INSTALLDEP
+  PLUGIN --> SCAFFOLD
+  PLUGIN --> VUECMD --> HANDOFF
+```
+
 ## [tauri-vscode](https://github.com/tauri-apps/tauri-vscode)
 
 This project enhances the VS Code interface with several nice-to-have features.
+
+Same as the others in this section &mdash; a separate repository, touching this codebase only
+at these points:
+
+```mermaid
+flowchart TD
+  EXT["tauri-vscode extension<br/>separate repository, not vendored here"]
+  SCHEMA["tauri.conf.json / capability files get<br/>JSON Schema validation + autocomplete<br/>from schema.tauri.app<br/>(tauri-schema-worker, see above)"]
+  COMMANDS["Command palette:<br/>Tauri: Init, Tauri: Generate Icons, Tauri: Dev, ..."]
+  SHELLOUT["Shells out to the tauri CLI<br/>(@tauri-apps/cli / tauri-cli, see diagrams above)"]
+  RUST["rust-analyzer integration for<br/>src-tauri/ as an ordinary Cargo crate"]
+
+  EXT --> SCHEMA
+  EXT --> COMMANDS --> SHELLOUT
+  EXT --> RUST
+```
 
 # Tauri Plugins [documentation](https://v2.tauri.app/develop/plugins/)
 
